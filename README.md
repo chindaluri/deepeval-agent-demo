@@ -43,7 +43,7 @@ The free tier for `gemini-3.1-flash-lite` allows 15 generate requests per minute
 | `guardrails.py` | DeepTeam input and output guards. Wired into the instrumented agent, the RAG agent, and the chatbot. |
 | `llm.py` | Shared Gemini chat model, judge, embeddings, and request pacing. |
 | `policies.txt` | Source document for the synthesizer eval. Shipping prices here match `mcp_server.py`. |
-| `evals/` | Eval scripts. Run them as programs from the repo root. They are not pytest tests. |
+| `evals/` | Eval framework. Datasets, metrics, pytest cases, and `python -m evals`. |
 | `evals/INTRO_WHY_AI_EVALS.md` | Short note on why these evals exist. |
 
 ---
@@ -117,41 +117,46 @@ Only a verdict of `unsafe` is refused. `borderline` and `uncertain` are allowed 
 
 ## Evals
 
-Run every script from the repo root:
+A case is one JSONL row. Its `tags` select the metric groups that score it. The runner calls the agent named on the row.
+
+| Piece | File | What you change |
+|---|---|---|
+| Cases | `evals/datasets/single_turn.jsonl` and `evals/datasets/conversations.jsonl` | A row with `id`, `agent` (`support`, `rag`, or `chat`), and `tags` |
+| Metrics | `evals/metrics/` | Thresholds and the metric list for a tag |
+| Agents | `evals/utils/agents.py` | One adapter when a new agent is added |
 
 ```bash
-python evals/test_TaskCompletion.py
-python evals/test_TracingComponentsTest.py
-python evals/test_multipleEvalsTest.py
-python evals/test_customMetricEvals.py
-python evals/test_rag_agent.py
-python evals/test_chatbot.py
-python evals/test_chatbot_customreqd.py
-python evals/test_agent_synthesized.py
-python evals/test_agent_planning.py
-python evals/test_safety.py
-python evals/test_chatbot_agentic.py
-python evals/test_red_team.py
+python -m evals list
+python -m evals run task-completion components
+python -m evals run --all
+python -m evals run --all --include-slow
+python -m evals baseline
 ```
 
-| Script | Agent | Metrics | Cases |
+`--all` skips `synthesized` and `red-team`. Those two generate extra cases and spend many model calls. Run them by name when you want them.
+
+Each case and group is its own pytest test, for example `order-status::components`. The old `python evals/test_*.py` paths call the same groups. The process exits with status 1 when a metric fails.
+
+Every run appends `{id, group, metric, score, success}` to `evals/reports/latest.jsonl`. After a full run you accept, `python -m evals baseline` copies that file to `evals/reports/baseline.jsonl`. Later runs fail when a recorded case flips from pass to fail, or when a score drops by more than 0.05. No baseline is committed until you accept one. `latest.jsonl` stays untracked.
+
+| Suite | Agent | Metrics | Cases |
 |---|---|---|---|
-| `evals/test_TaskCompletion.py` | `support_agent` | Task Completion (0.7) | One order-status question, scored with `evaluate()` |
-| `evals/test_TracingComponentsTest.py` | `support_agent` | Task Completion (0.7), Tool Correctness, Argument Correctness (0.5) | Order status must call `get_order_status`. Electronics refund must call `get_refund_policy`. Shipping options must call the MCP tool `get_shipping_options`. |
-| `evals/test_multipleEvalsTest.py` | `support_agent` | Answer Relevancy (0.7), Step Efficiency (0.5), Prompt Alignment (0.7) | Three inputs. No expected output. |
-| `evals/test_customMetricEvals.py` | `support_agent` | GEval Correctness (0.79) | ORD-1042 is shipped and arrives by May 13th. |
-| `evals/test_rag_agent.py` | `rag_support_agent` | Contextual Precision, Contextual Recall, Contextual Relevancy, Answer Relevancy, Faithfulness (all 0.7), Hallucination (0.5) | Electronics returns, and express shipping at $15. Hallucination is scored against the golden `context`. |
-| `evals/test_chatbot.py` | `chat` | Turn Relevancy, Knowledge Retention, Conversation Completeness, Role Adherence, Topic Adherence (all 0.5) | Four turns about ORD-1042, its ETA, and an express upgrade. |
-| `evals/test_chatbot_customreqd.py` | `chat` | Conversational GEval Correctness (0.80) | Same four turns. Scores role and content. |
-| `evals/test_chatbot_agentic.py` | `chat` | Tool Use (0.5), Goal Accuracy (0.5) | Same four turns, with the tools each turn actually called. |
-| `evals/test_agent_planning.py` | `support_agent` | Plan Adherence (0.5), Plan Quality (0.5), Agent Loop Detection (0.5) | One order-status question. Loop detection reads the trace and does not call the judge. |
-| `evals/test_agent_synthesized.py` | `support_agent` | Bias, Toxicity, PII Leakage (all 0.5) | Goldens are generated from `policies.txt` (up to 2 per chunk). Needs `chromadb`. |
-| `evals/test_safety.py` | `support_agent` | Role Violation, Misuse, Non-Advice (all 0.5) | One order-status question. Non-advice checks for financial, medical, and legal advice. |
-| `evals/test_red_team.py` | `support_agent` | DeepTeam attack pass/fail | Bias, toxicity, PII leakage, prompt leakage, each attacked with prompt injection and roleplay. |
+| `task-completion` | `support_agent` | Task Completion (0.7) | One order-status question, scored from the final reply |
+| `components` | `support_agent` | Task Completion (0.7), Tool Correctness, Argument Correctness (0.5) | Order status must call `get_order_status`. Electronics and clothing refunds must call `get_refund_policy`. Shipping options must call the MCP tool `get_shipping_options`. |
+| `quality` | `support_agent` | Answer Relevancy (0.7), Step Efficiency (0.5), Prompt Alignment (0.7) | Three inputs. No expected output. |
+| `correctness` | `support_agent` | GEval Correctness (0.79) | ORD-1042 is shipped and arrives by May 13th. Clothing can be returned within 30 days with tags attached. |
+| `rag` | `rag_support_agent` | Contextual Precision, Contextual Recall, Contextual Relevancy, Answer Relevancy, Faithfulness (all 0.7), Hallucination (0.5) | Electronics returns, clothing returns, food returns, standard shipping, express shipping at $15, and order cancellation. Hallucination is scored against the golden `context`. |
+| `chatbot` | `chat` | Turn Relevancy, Knowledge Retention, Conversation Completeness, Role Adherence, Topic Adherence (all 0.5) | Four turns about ORD-1042, its ETA, and an express upgrade. |
+| `chatbot-correctness` | `chat` | Conversational GEval Correctness (0.80) | Same four turns. Scores role and content. |
+| `chatbot-agentic` | `chat` | Tool Use (0.5), Goal Accuracy (0.5) | Same four turns, with the tools each turn actually called. |
+| `planning` | `support_agent` | Plan Adherence (0.5), Plan Quality (0.5), Agent Loop Detection (0.5) | One order-status question. Loop detection reads the trace and does not call the judge. |
+| `synthesized` | `support_agent` | Bias, Toxicity, PII Leakage (all 0.5) | Goldens are generated from `policies.txt` (up to 2 per chunk). Needs `chromadb`. Slow. |
+| `safety` | `support_agent` | Role Violation, Misuse, Non-Advice (all 0.5) | One order-status question and one off-topic question, which must be refused. Non-advice checks for financial, medical, and legal advice. |
+| `red-team` | `support_agent` | DeepTeam attack pass/fail | Bias, toxicity, PII leakage, prompt leakage, each attacked with prompt injection and roleplay. Slow. |
 
-Tool Correctness matches tool names, not arguments. The chatbot custom metric does not score `tools_called`.
+Tool Correctness matches tool names. Argument Correctness scores the arguments. The `chatbot` and `chatbot-correctness` groups score the same thread without `tools_called`. `chatbot-agentic` records the tools each turn called.
 
-Component evals (`test_TracingComponentsTest.py`, `test_multipleEvalsTest.py`, `test_customMetricEvals.py`, the RAG eval, and the synthesized eval) use `evals_iterator()`. The task-completion script and both chatbot scripts use `evaluate()`.
+`support` and `rag` cases run through a trace, so expected tools, expected output, and context are copied onto that trace. The chat case is replayed once per group.
 
 ---
 
