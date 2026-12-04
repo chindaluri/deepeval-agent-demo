@@ -5,6 +5,8 @@ __pycache__/
 *.pyc
 .deepeval*
 .pytest_cache/
+evals/reports/*
+!evals/reports/baseline.jsonl
 .DS_Store
 .idea/
 .claude/
