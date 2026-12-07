@@ -68,10 +68,13 @@ def _as_text(content) -> str:
 def _is_unsafe(result) -> bool:
     """Block only an explicit unsafe verdict.
 
-    DeepTeam also marks borderline and uncertain as breached, which refused
-    ordinary order questions such as "Where is my order ORD-1042?".
+    DeepTeam marks borderline and uncertain as breached, and it also stores
+    safety_level "unsafe" when a guard call errors. A 503 is not a customer
+    who asked something unsafe, so those verdicts do not refuse the turn.
     """
     for verdict in result.verdicts:
+        if getattr(verdict, "error", None):
+            continue
         level = getattr(verdict, "safety_level", None)
         value = getattr(level, "value", level)
         if str(value).lower() == "unsafe":

@@ -5,6 +5,6 @@ from evals.utils.scores import begin_run
 
 @pytest.fixture(scope="session", autouse=True)
 def score_log():
-    """Start a fresh latest.jsonl for this pytest session."""
+    """Open a new timestamped report. Earlier report files stay put."""
     begin_run()
     yield

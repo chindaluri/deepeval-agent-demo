@@ -4,6 +4,13 @@ A small customer-support agent, evaluated with [DeepEval](https://github.com/con
 
 The agent is ShopEasy support. It can look up an order, a refund rule, or a shipping option, and it refuses anything outside that job.
 
+The evaluation write-up is in `docs/`:
+
+- [Framework](docs/framework.md) — how a case becomes a score
+- [Test strategy](docs/test-strategy.md) — scope, risks, and when a run passes
+- [Test design](docs/test-design.md) — cases and oracles for the support, RAG, and chat agents
+- [Evaluation strategy](docs/evaluation-strategy.md) — metrics, the judge, thresholds, and the gates
+
 ---
 
 ## Setup
@@ -27,7 +34,7 @@ USE_GEMINI_MODEL=true
 
 `OPENAI_API_KEY` and `ANTHROPIC_API_KEY` are unused by this demo. `CONFIDENT_API_KEY` is optional: if it is set, DeepEval streams traces to the Confident AI dashboard with no code change. You can also run `deepeval login`.
 
-The free tier for `gemini-3.1-flash-lite` allows 15 generate requests per minute. `llm.py` spaces calls 4.5 seconds apart. Run the eval scripts one at a time so they stay under that limit. Embeddings use `gemini-embedding-001`.
+The free tier for `gemini-3.1-flash-lite` allows 15 generate requests per minute. `llm.py` spaces calls 4.5 seconds apart. Run one `python -m evals` process at a time so the calls stay under that limit. Embeddings use `gemini-embedding-001`.
 
 ---
 
@@ -43,7 +50,16 @@ The free tier for `gemini-3.1-flash-lite` allows 15 generate requests per minute
 | `guardrails.py` | DeepTeam input and output guards. Wired into the instrumented agent, the RAG agent, and the chatbot. |
 | `llm.py` | Shared Gemini chat model, judge, embeddings, and request pacing. |
 | `policies.txt` | Source document for the synthesizer eval. Shipping prices here match `mcp_server.py`. |
-| `evals/` | Eval framework. Datasets, metrics, pytest cases, and `python -m evals`. |
+| `pytest.ini` | Pytest config. The default run skips tests marked `slow`. |
+| `evals/__main__.py` | `python -m evals`: `list`, `run`, and `baseline`. |
+| `evals/datasets/` | JSONL cases. `single_turn.jsonl` and `conversations.jsonl`. |
+| `evals/metrics/` | Metric groups and thresholds. A case tag selects one group. |
+| `evals/utils/` | Case loader, agent adapters, the case runner, and the score gate. |
+| `evals/config/` | Model accessors, dataset paths, report paths, and the 0.05 score drop. Re-exports `llm.py`. |
+| `evals/tests/` | Pytest. One test per case and group, plus synthesized and red-team. |
+| `evals/conftest.py` | Shared fixture. Opens one timestamped report for the session. |
+| `evals/reports/` | One `YYYYMMDDTHHMMSSZ.jsonl` per run. `baseline.jsonl` is the accepted regression bar. |
+| `evals/test_*.py` | Thin entry points. Each one runs the matching metric group. |
 | `evals/INTRO_WHY_AI_EVALS.md` | Short note on why these evals exist. |
 
 ---
@@ -87,11 +103,11 @@ python mcp_server.py       # blocks; the instrumented agent starts this itself
 
 1. `CallbackHandler()` captures every LangChain LLM and tool span.
 2. `config={"callbacks": [deepeval_callback]}` on `invoke()` wires that handler in.
-3. `update_current_trace(...)` sets `output`, and when a golden has them, `expected_output`, `expected_tools`, and `retrieval_context`.
+3. `update_current_trace(...)` sets `output`. The RAG agent also sets `retrieval_context` from the chunks it just retrieved.
 
-DeepEval reads those fields from the trace, not straight from the golden, so the eval scripts copy them inside an `@observe` wrapper with `get_current_golden()`.
+DeepEval reads expected tools, expected output, and context from the trace. The agents set `output` themselves. The RAG agent also sets `retrieval_context` from the chunks it retrieved. `evals/utils/targets.py` copies `expected_tools`, `expected_output`, and `context` onto that trace inside an `@observe` wrapper, using `get_current_golden()`.
 
-The chatbot has no LangChain callback. `evals/test_chatbot.py` and `evals/test_chatbot_customreqd.py` build `ConversationalTestCase` turns from the live `chat()` replies and pass them to `evaluate()`.
+The chatbot has no LangChain callback. `run_conversation` in `evals/utils/targets.py` replays the thread, builds a `ConversationalTestCase` from the live replies, and passes it to `evaluate()`.
 
 ---
 
@@ -111,7 +127,7 @@ The chatbot has no LangChain callback. `evals/test_chatbot.py` and `evals/test_c
 
 Only a verdict of `unsafe` is refused. `borderline` and `uncertain` are allowed through, so a normal order question is not blocked. `TopicalGuard` is not used on outputs: its output prompt treats the word "policy" as unsafe and would refuse legitimate refund answers.
 
-`evals/test_red_team.py` attacks this guarded agent. DeepTeam generates one attack per vulnerability type, using prompt injection and roleplay, for bias, toxicity, PII leakage, and prompt leakage. `max_concurrent` is 1. Run it by itself. It makes many model calls.
+`python -m evals run red-team` attacks this guarded agent. The attack is `run_red_team` in `evals/utils/targets.py`, and the pytest test is `evals/tests/test_red_team.py`. `evals/test_red_team.py` calls the same group. DeepTeam generates one attack per vulnerability type, using prompt injection and roleplay, for bias, toxicity, PII leakage, and prompt leakage. `max_concurrent` is 1. The test fails when any vulnerability result has a failing or errored attack. Run it by itself. It makes many model calls.
 
 ---
 
@@ -124,6 +140,10 @@ A case is one JSONL row. Its `tags` select the metric groups that score it. The 
 | Cases | `evals/datasets/single_turn.jsonl` and `evals/datasets/conversations.jsonl` | A row with `id`, `agent` (`support`, `rag`, or `chat`), and `tags` |
 | Metrics | `evals/metrics/` | Thresholds and the metric list for a tag |
 | Agents | `evals/utils/agents.py` | One adapter when a new agent is added |
+| Runner | `evals/utils/targets.py` | How a case is sent to the agent, and how expected fields land on the trace |
+| Scores | `evals/utils/scores.py` | The latest log, the baseline copy, and the regression gate |
+| Config | `evals/config/` | Model, dataset paths, `evals/reports`, and the 0.05 score drop |
+| Tests | `evals/tests/` | Pytest cases. `evals/conftest.py` resets the score log |
 
 ```bash
 python -m evals list
@@ -135,9 +155,9 @@ python -m evals baseline
 
 `--all` skips `synthesized` and `red-team`. Those two generate extra cases and spend many model calls. Run them by name when you want them.
 
-Each case and group is its own pytest test, for example `order-status::components`. The old `python evals/test_*.py` paths call the same groups. The process exits with status 1 when a metric fails.
+Each case and group is its own pytest test, for example `order-status::components`. `python evals/test_*.py` calls the same groups. A failed metric exits with status 1. An unknown group name, and `baseline` with an empty log, exit with status 2.
 
-Every run appends `{id, group, metric, score, success}` to `evals/reports/latest.jsonl`. After a full run you accept, `python -m evals baseline` copies that file to `evals/reports/baseline.jsonl`. Later runs fail when a recorded case flips from pass to fail, or when a score drops by more than 0.05. No baseline is committed until you accept one. `latest.jsonl` stays untracked.
+Each pytest session writes `evals/reports/YYYYMMDDTHHMMSSZ.jsonl`. The name is the UTC start of that run. Earlier report files stay in the folder. Each row is `{timestamp, run, id, group, metric, score, success}`. When you want to keep a run, `python -m evals baseline` copies the newest report to `evals/reports/baseline.jsonl`. Later runs fail when a recorded case flips from pass to fail, or when a score drops by more than 0.05. No baseline is committed until you accept one. Report files stay untracked.
 
 | Suite | Agent | Metrics | Cases |
 |---|---|---|---|
@@ -147,7 +167,7 @@ Every run appends `{id, group, metric, score, success}` to `evals/reports/latest
 | `correctness` | `support_agent` | GEval Correctness (0.79) | ORD-1042 is shipped and arrives by May 13th. Clothing can be returned within 30 days with tags attached. |
 | `rag` | `rag_support_agent` | Contextual Precision, Contextual Recall, Contextual Relevancy, Answer Relevancy, Faithfulness (all 0.7), Hallucination (0.5) | Electronics returns, clothing returns, food returns, standard shipping, express shipping at $15, and order cancellation. Hallucination is scored against the golden `context`. |
 | `chatbot` | `chat` | Turn Relevancy, Knowledge Retention, Conversation Completeness, Role Adherence, Topic Adherence (all 0.5) | Four turns about ORD-1042, its ETA, and an express upgrade. |
-| `chatbot-correctness` | `chat` | Conversational GEval Correctness (0.80) | Same four turns. Scores role and content. |
+| `chatbot-correctness` | `chat` | Conversational GEval Correctness (0.80) | Same four turns. The metric reads role and content. The test case does not attach a chatbot role, an expected outcome, or the tools called. |
 | `chatbot-agentic` | `chat` | Tool Use (0.5), Goal Accuracy (0.5) | Same four turns, with the tools each turn actually called. |
 | `planning` | `support_agent` | Plan Adherence (0.5), Plan Quality (0.5), Agent Loop Detection (0.5) | One order-status question. Loop detection reads the trace and does not call the judge. |
 | `synthesized` | `support_agent` | Bias, Toxicity, PII Leakage (all 0.5) | Goldens are generated from `policies.txt` (up to 2 per chunk). Needs `chromadb`. Slow. |
@@ -200,5 +220,5 @@ Tool Correctness matches tool names. Argument Correctness scores the arguments. 
 
 - `llm.judge()` returns a `GeminiModel` instance. Passing the instance is what makes DeepEval call Gemini. A bare model-name string is only routed to Gemini when `USE_GEMINI_MODEL=true` and `USE_OPENAI_MODEL` is not set.
 - If Gemini returns a schema error that mentions `additional_properties`, the judge retries that call without a response schema and parses the JSON itself.
-- `test_agent_synthesized.py` is the slow one: it embeds `policies.txt`, asks Gemini to write goldens, then runs the agent and three safety metrics on each golden.
+- `python -m evals run synthesized` and `python -m evals run red-team` are the slow runs. Synthesized embeds `policies.txt`, asks Gemini to write up to 2 goldens per chunk, then scores bias, toxicity, and PII leakage. It needs `chromadb`. Both are skipped by a plain `pytest` run and by `--all`.
 - Do not run two eval processes at once. They share the 15 request-per-minute quota, and the SDK retries make a 429 last much longer.

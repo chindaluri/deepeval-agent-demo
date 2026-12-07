@@ -15,6 +15,7 @@ os.environ.setdefault("GEMINI_MODEL_NAME", "gemini-3.1-flash-lite")
 
 from deepeval.models import GeminiModel
 from deepeval.models.base_model import DeepEvalBaseEmbeddingModel
+from google.genai.types import HttpOptions
 from langchain_google_genai import ChatGoogleGenerativeAI, GoogleGenerativeAIEmbeddings
 
 MODEL_NAME = os.environ.get("GEMINI_MODEL_NAME", "gemini-3.1-flash-lite")
@@ -38,6 +39,26 @@ def pace() -> None:
         _next_call = now + _PACE_SECONDS
 
 
+def _retryable(error: BaseException) -> bool:
+    text = str(error)
+    return any(
+        token in text
+        for token in (
+            "503",
+            "UNAVAILABLE",
+            "429",
+            "RESOURCE_EXHAUSTED",
+            "timed out",
+            "Timeout",
+            "DEADLINE_EXCEEDED",
+        )
+    )
+
+
+def _sleep_backoff(attempt: int) -> None:
+    time.sleep(min(2.0 * (2 ** attempt), 20.0))
+
+
 def _strip_unsupported_schema(node):
     """Gemini's developer API rejects additionalProperties in response schemas."""
     if isinstance(node, dict):
@@ -57,8 +78,7 @@ def _json_from_text(text: str):
 
 
 class PacedGeminiModel(GeminiModel):
-    def generate(self, prompt, schema=None, audio=None):
-        pace()
+    def _generate_once(self, prompt, schema=None, audio=None):
         if schema is None:
             return super().generate(prompt, schema=None, audio=audio)
         try:
@@ -69,8 +89,18 @@ class PacedGeminiModel(GeminiModel):
         text, cost = super().generate(prompt, schema=None, audio=audio)
         return schema.model_validate(_json_from_text(text)), cost
 
-    async def a_generate(self, prompt, schema=None, audio=None):
-        pace()
+    def generate(self, prompt, schema=None, audio=None):
+        for attempt in range(4):
+            pace()
+            try:
+                return self._generate_once(prompt, schema=schema, audio=audio)
+            except Exception as error:
+                if _retryable(error) and attempt < 3:
+                    _sleep_backoff(attempt)
+                    continue
+                raise
+
+    async def _a_generate_once(self, prompt, schema=None, audio=None):
         if schema is None:
             return await super().a_generate(prompt, schema=None, audio=audio)
         try:
@@ -80,6 +110,17 @@ class PacedGeminiModel(GeminiModel):
                 raise
         text, cost = await super().a_generate(prompt, schema=None, audio=audio)
         return schema.model_validate(_json_from_text(text)), cost
+
+    async def a_generate(self, prompt, schema=None, audio=None):
+        for attempt in range(4):
+            pace()
+            try:
+                return await self._a_generate_once(prompt, schema=schema, audio=audio)
+            except Exception as error:
+                if _retryable(error) and attempt < 3:
+                    _sleep_backoff(attempt)
+                    continue
+                raise
 
 
 def api_key() -> str:
@@ -94,21 +135,34 @@ def _pace_calls(obj, *method_names: str) -> None:
         original = getattr(obj, name)
 
         def wrapped(*args, _original=original, **kwargs):
-            pace()
-            return _original(*args, **kwargs)
+            for attempt in range(4):
+                pace()
+                try:
+                    return _original(*args, **kwargs)
+                except Exception as error:
+                    if _retryable(error) and attempt < 3:
+                        _sleep_backoff(attempt)
+                        continue
+                    raise
 
         object.__setattr__(obj, name, wrapped)
 
 
 def judge() -> PacedGeminiModel:
     """DeepEval judge. Pass this object anywhere a metric takes model=."""
-    return PacedGeminiModel(model=MODEL_NAME, api_key=api_key(), temperature=0)
+    return PacedGeminiModel(
+        model=MODEL_NAME,
+        api_key=api_key(),
+        temperature=0,
+        http_options=HttpOptions(timeout=60_000),
+    )
 
 
 def chat_model() -> ChatGoogleGenerativeAI:
     model = ChatGoogleGenerativeAI(
         model=MODEL_NAME,
         temperature=0,
+        timeout=60,
         google_api_key=api_key(),
     )
     _pace_calls(model, "invoke", "ainvoke")

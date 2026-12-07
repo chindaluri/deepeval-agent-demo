@@ -1,5 +1,7 @@
 # Introduction — Why AI Needs a Completely Different Kind of Testing
 
+> The current framework, test strategy, test design, and evaluation strategy are in [`docs/`](../docs/framework.md). This file is the course introduction. Some script names below predate that framework.
+
 > **Read this before opening any test file.** This document sets the foundation for everything that follows. It answers four questions:
 > 1. What exactly are we testing when we say "test an AI system"?
 > 2. Why can't we test it the way we test traditional software?
