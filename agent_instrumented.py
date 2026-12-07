@@ -18,6 +18,7 @@ without ever touching this file again.
 """
 
 import asyncio
+import contextvars
 import os
 import sys
 from concurrent.futures import ThreadPoolExecutor
@@ -78,22 +79,33 @@ def get_refund_policy(category: str) -> str:
 llm = chat_model()
 
 
-def _run_async(coro):
-    """Load MCP tools on a private loop so startup does not touch DeepEval's loop."""
+def _load_mcp_tools():
+    """Load MCP tools on a private loop.
+
+    Pytest and DeepEval already have a loop on this thread. A worker that
+    inherits that context binds MCP futures to the wrong loop.
+    """
+
+    async def _load():
+        client = MultiServerMCPClient({
+            "shopease": {
+                "command": sys.executable,
+                "args": [os.path.join(os.path.dirname(os.path.abspath(__file__)), "mcp_server.py")],
+                "transport": "stdio",
+            }
+        })
+        # server_name avoids get_tools() gathering tasks. nest_asyncio, which
+        # pytest loads through DeepEval, mixes those tasks across loops.
+        return await client.get_tools(server_name="shopease")
+
+    def _target():
+        return contextvars.Context().run(asyncio.run, _load())
+
     with ThreadPoolExecutor(max_workers=1) as pool:
-        return pool.submit(asyncio.run, coro).result()
+        return pool.submit(_target).result()
 
 
-# Load one extra tool from the MCP server at startup and merge it in.
-_mcp_tools = _run_async(
-    MultiServerMCPClient({
-        "shopease": {
-            "command": sys.executable,
-            "args": [os.path.join(os.path.dirname(os.path.abspath(__file__)), "mcp_server.py")],
-            "transport": "stdio",
-        }
-    }).get_tools()
-)
+_mcp_tools = _load_mcp_tools()
 
 agent = create_agent(
     model=llm,

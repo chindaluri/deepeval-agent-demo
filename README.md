@@ -4,6 +4,13 @@ A small customer-support agent, evaluated with [DeepEval](https://github.com/con
 
 The agent is ShopEasy support. It can look up an order, a refund rule, or a shipping option, and it refuses anything outside that job.
 
+The evaluation write-up is in `docs/`:
+
+- [Framework](docs/framework.md) — how a case becomes a score
+- [Test strategy](docs/test-strategy.md) — scope, risks, and when a run passes
+- [Test design](docs/test-design.md) — cases and oracles for the support, RAG, and chat agents
+- [Evaluation strategy](docs/evaluation-strategy.md) — metrics, the judge, thresholds, and the gates
+
 ---
 
 ## Setup
@@ -50,8 +57,8 @@ The free tier for `gemini-3.1-flash-lite` allows 15 generate requests per minute
 | `evals/utils/` | Case loader, agent adapters, the case runner, and the score gate. |
 | `evals/config/` | Model accessors, dataset paths, report paths, and the 0.05 score drop. Re-exports `llm.py`. |
 | `evals/tests/` | Pytest. One test per case and group, plus synthesized and red-team. |
-| `evals/conftest.py` | Shared fixture. Starts a fresh `evals/reports/latest.jsonl` for the session. |
-| `evals/reports/` | Score log. `latest.jsonl` stays untracked. `baseline.jsonl` is the accepted regression bar. |
+| `evals/conftest.py` | Shared fixture. Opens one timestamped report for the session. |
+| `evals/reports/` | One `YYYYMMDDTHHMMSSZ.jsonl` per run. `baseline.jsonl` is the accepted regression bar. |
 | `evals/test_*.py` | Thin entry points. Each one runs the matching metric group. |
 | `evals/INTRO_WHY_AI_EVALS.md` | Short note on why these evals exist. |
 
@@ -150,7 +157,7 @@ python -m evals baseline
 
 Each case and group is its own pytest test, for example `order-status::components`. `python evals/test_*.py` calls the same groups. A failed metric exits with status 1. An unknown group name, and `baseline` with an empty log, exit with status 2.
 
-Each pytest session starts a fresh `evals/reports/latest.jsonl` and writes one `{id, group, metric, score, success}` row per metric. When you want to keep that run, `python -m evals baseline` copies the file to `evals/reports/baseline.jsonl`. Later runs fail when a recorded case flips from pass to fail, or when a score drops by more than 0.05. No baseline is committed until you accept one. `latest.jsonl` stays untracked.
+Each pytest session writes `evals/reports/YYYYMMDDTHHMMSSZ.jsonl`. The name is the UTC start of that run. Earlier report files stay in the folder. Each row is `{timestamp, run, id, group, metric, score, success}`. When you want to keep a run, `python -m evals baseline` copies the newest report to `evals/reports/baseline.jsonl`. Later runs fail when a recorded case flips from pass to fail, or when a score drops by more than 0.05. No baseline is committed until you accept one. Report files stay untracked.
 
 | Suite | Agent | Metrics | Cases |
 |---|---|---|---|

@@ -70,7 +70,7 @@ def main(argv: list[str] | None = None) -> int:
         help="With --all, also run synthesized and red-team",
     )
 
-    sub.add_parser("baseline", help="Accept latest.jsonl as the regression baseline")
+    sub.add_parser("baseline", help="Accept the newest timestamped report as the regression baseline")
     args = parser.parse_args(argv)
 
     if args.command == "list":
